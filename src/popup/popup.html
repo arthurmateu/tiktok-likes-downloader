@@ -31,6 +31,18 @@
 				font-size: 13px;
 				cursor: pointer;
 			}
+			#here {
+				margin-top: 14px;
+				padding-top: 12px;
+				border-top: 1px solid #2c2e33;
+			}
+			#here button.quiet {
+				background: #2c2e33;
+				color: #e6e7ea;
+			}
+			code {
+				color: #e6e7ea;
+			}
 			#status {
 				margin-top: 10px;
 				color: #9aa0a8;
@@ -43,6 +55,11 @@
 		<p>All the work happens on the archive page, which needs a tab to hold your folder permission.</p>
 		<button id="open">Open archive</button>
 		<div id="status"></div>
+		<!-- Chromium only: a Library reached through an address of the user's own. See libraryAlso in background.js. -->
+		<div id="here" hidden>
+			<p id="hereText"></p>
+			<button id="hereButton"></button>
+		</div>
 		<script src="popup.js"></script>
 	</body>
 </html>

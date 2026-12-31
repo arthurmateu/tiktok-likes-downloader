@@ -447,6 +447,69 @@ async function showInFolder(path) {
 // Whenever this worker runs, so does the helper, if it is installed; see above.
 ensureHelper();
 
+// ------------------------------------------------------ the Library elsewhere
+
+/**
+ * Addresses of the user's own that also serve the helper's Library — a name on
+ * their network that forwards to 127.0.0.1, say. The manifest can only name
+ * 127.0.0.1 (anything else is one person's setup), so the toolbar popup keeps
+ * these in storage, gets each one granted as an optional host permission when
+ * it is added, and the bridge is registered for them here, at run time.
+ * Chromium only, like the bridge itself.
+ */
+const LIBRARY_ALSO_KEY = 'libraryAlso';
+const LIBRARY_ALSO_SCRIPT = 'viewer-bridge-also';
+let libraryAlsoQueue = Promise.resolve();
+
+function syncLibraryAlso() {
+	// One at a time: two overlapping runs would both try to register the same id.
+	libraryAlsoQueue = libraryAlsoQueue.then(registerLibraryAlso, registerLibraryAlso);
+	return libraryAlsoQueue;
+}
+
+async function registerLibraryAlso() {
+	if (!ext.scripting || !ext.scripting.registerContentScripts || !ext.permissions) return;
+	try {
+		const listed = (await ext.storage.local.get(LIBRARY_ALSO_KEY))[LIBRARY_ALSO_KEY] || [];
+		// One the user took back in chrome://extensions stays listed, but isn't run on.
+		const granted = [];
+		for (const pattern of listed) {
+			if (await ext.permissions.contains({ origins: [pattern] })) granted.push(pattern);
+		}
+		const had = await ext.scripting.getRegisteredContentScripts({ ids: [LIBRARY_ALSO_SCRIPT] });
+		if (had.length) await ext.scripting.unregisterContentScripts({ ids: [LIBRARY_ALSO_SCRIPT] });
+		if (!granted.length) return;
+		await ext.scripting.registerContentScripts([
+			{
+				id: LIBRARY_ALSO_SCRIPT,
+				matches: granted,
+				js: ['src/content/viewer-bridge.js'],
+				runAt: 'document_idle',
+				world: 'ISOLATED',
+				allFrames: false,
+				persistAcrossSessions: true,
+			},
+		]);
+	} catch (err) {
+		console.warn('Library addresses:', err);
+	}
+}
+
+ext.storage.onChanged.addListener((changes, area) => {
+	if (area === 'local' && LIBRARY_ALSO_KEY in changes) syncLibraryAlso();
+});
+if (ext.permissions && ext.permissions.onAdded) {
+	ext.permissions.onAdded.addListener(async ({ origins }) => {
+		await syncLibraryAlso();
+		// The popup that asked has usually closed by now, so the Library already
+		// open there is reloaded from here, with the bridge in it this time.
+		if (!origins || !origins.length) return;
+		for (const tab of await ext.tabs.query({ url: origins }).catch(() => [])) ext.tabs.reload(tab.id);
+	});
+	ext.permissions.onRemoved.addListener(() => syncLibraryAlso());
+}
+syncLibraryAlso();
+
 // The archive page reloads the extension when it finds a worker older than
 // itself, which closes the page; this is the new worker putting it back.
 const REOPEN_KEY = 'reopenArchive';

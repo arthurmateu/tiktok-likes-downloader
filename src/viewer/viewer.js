@@ -1018,109 +1018,66 @@
 	 * Wrap the loop when the pictures run out rather than when the file does.
 	 *
 	 * TikTok's MP4s nearly always carry an audio track that outlasts the video
-	 * track by 150–250ms — AAC encoder padding, mostly. The container's duration
-	 * is the longer of the two, so `loop` holds the final frame frozen for a
-	 * fifth of a second before it wraps, which reads as the clip stopping a few
-	 * frames short and then hesitating.
+	 * track by 150–250ms — AAC encoder padding, mostly. The container's
+	 * duration is the longer of the two, so `loop` holds the final frame frozen
+	 * for a fifth of a second before it wraps, which reads as the clip stopping
+	 * a few frames short and then hesitating.
 	 *
-	 * Where the video track ends isn't exposed anywhere, so it's learned by
-	 * watching frames arrive: once playback has run past the newest frame by
-	 * more than a couple of frame intervals, and it's near the end of the file
-	 * at that, the tail has started. The point is remembered so later laps wrap
-	 * on time instead of finding it again. `loop` is left on throughout — this
-	 * only ever wraps *early*, so a file whose tracks do end together, or a
-	 * browser that can't report frames at all, keeps the plain behaviour.
+	 * Where the video track ends isn't exposed anywhere, so it's looked up: a
+	 * second, unseen element is seeked to the end of the same file, and the
+	 * frame it comes to rest on says where the pictures stop. Don't go back to
+	 * inferring it from frames failing to arrive. A stutter, playing at 2x, or
+	 * a clip whose frames are unevenly spaced all look exactly like that, and
+	 * cost clips up to their last second.
 	 *
-	 * Both ways of hearing that a frame happened are wired up, because neither
-	 * is everywhere: `requestVideoFrameCallback`, which Chrome has had since 83
-	 * and Firefox only since 132, and the playback-quality counter, which goes
-	 * back much further. Either way it's only the *news* that is taken from
-	 * them — where the clip had got to is read off `currentTime` at that moment.
-	 *
-	 * The frame callback does carry a timestamp of its own, and using it is the
-	 * obvious thing, but it can't be trusted to mean what it says: measured on
-	 * Firefox 153, `mediaTime` keeps climbing across a native loop instead of
-	 * starting the new lap over — 36.6s into a 7.1s clip, five laps in. Reading
-	 * it would put the newest frame permanently ahead of playback and the tail
-	 * would never be noticed at all. `currentTime` is late by up to a paint,
-	 * which the slack in the threshold covers, but it is always this lap's.
+	 * Chrome sometimes rests on the frame before the last, so the answer is
+	 * only a floor: any later frame seen in playback raises it, and the wrap
+	 * leaves room for one more frame to turn up. `loop` is left on throughout —
+	 * this only ever wraps *early*, so a file that can't be looked up, or a
+	 * browser without `requestVideoFrameCallback` (Firefox before 132), keeps
+	 * the plain behaviour.
 	 */
 	function loopOnLastFrame(v) {
-		const exact = !!v.requestVideoFrameCallback;
-		if (!exact && !v.getVideoPlaybackQuality) return;
+		if (!v.requestVideoFrameCallback) return;
 
-		let frameAt = 0; // Where the newest frame to appear sits in the clip.
-		let gap = 1 / 30; // And how far apart those have been arriving.
-		let seeded = false; // Whether frameAt is this lap's rather than the last's.
-		let made = -1; // Frames produced so far, when that's all there is to go on.
-		let tail = Infinity; // The first instant with no picture behind it,
-		let guess = 0; // once a second lap has agreed with the first one's answer.
-		let laps = 0; // Wraps this has done itself, for the re-check below.
+		let last = 0; // Where the last picture sits in the clip; 0 until looked up.
+		let gap = 1 / 30; // How far apart the pictures are.
+		let prev = 0; // Where the newest one to appear sits.
 
-		/** A picture has appeared, and it sits at `at` in the clip. */
-		function mark(at) {
-			const step = at - frameAt;
-			// Backwards means the clip wrapped between this picture and the last,
-			// so this one is the new lap's first and the old lap's spacing tells
-			// us nothing. Worth being strict about: news of a frame can arrive a
-			// paint late, which lands it on the far side of the wrap, and taken at
-			// face value it would claim a picture at the very start of a lap that
-			// hasn't produced one yet.
-			if (step < 0) {
-				seeded = false;
-				frameAt = at;
-				return;
-			}
-			if (seeded && step < 0.5) gap = step;
-			seeded = true;
-			frameAt = at;
-			// A picture from past where the pictures were supposed to have stopped
-			// says the memo was wrong, whatever it was taken off. Keeping it would
-			// cut this clip short on every lap left, with nothing able to notice.
-			if (at > tail + gap) tail = Infinity;
-		}
+		const probe = document.createElement('video');
+		probe.muted = true;
+		probe.preload = 'auto';
+		probe.addEventListener('loadedmetadata', () => (probe.currentTime = probe.duration), { once: true });
+		probe.requestVideoFrameCallback(function landed(now, frame) {
+			// Firefox shows the opening frame on its way to the end.
+			if (probe.seeking) return void probe.requestVideoFrameCallback(landed);
+			// Nowhere near the end is not an answer to the question asked.
+			if (frame.mediaTime > probe.duration - 1) last = Math.max(last, frame.mediaTime);
+			probe.removeAttribute('src');
+			probe.load();
+		});
+		probe.src = v.src;
 
-		if (exact) {
-			v.requestVideoFrameCallback(function seen() {
-				if (!v.isConnected) return;
-				mark(v.currentTime);
-				v.requestVideoFrameCallback(seen);
-			});
-		}
+		v.requestVideoFrameCallback(function seen(now, frame) {
+			if (!v.isConnected) return;
+			v.requestVideoFrameCallback(seen);
+			const at = frame.mediaTime;
+			// Firefox keeps counting up across a native loop instead of starting the
+			// new lap over, so past the end of the file this is no position at all.
+			if (at > v.duration) return;
+			const step = at - prev;
+			if (step > 0 && step < 0.5) gap = step;
+			prev = at;
+			if (last) last = Math.max(last, at);
+		});
 
 		(function watch() {
 			if (!v.isConnected) return;
 			requestAnimationFrame(watch);
-			if (v.paused || v.seeking) return;
-
-			if (!exact) {
-				const n = v.getVideoPlaybackQuality().totalVideoFrames;
-				if (n !== made) {
-					if (made >= 0) mark(v.currentTime);
-					made = n;
-				}
-			}
-
-			// Only ever the last second of the clip, and never before a picture has
-			// turned up in this lap: a frame dropped in the middle of one, a
-			// callback starved by a hidden tab, and the silent run-in these files
-			// open with are none of them a tail.
-			if (!seeded || !(v.duration - v.currentTime < 1)) return;
-			// Every eighth lap the memo is set aside and the clip runs to its own
-			// end again. One taken off a decoder hiccup rather than off the file
-			// gets found out that way, instead of trimming every lap from here on.
-			const trusted = laps % 8 === 7 ? Infinity : tail;
-			if (v.currentTime < trusted && v.currentTime - frameAt < gap * 1.5 + 0.03) return;
-			// A single lap's answer can be a stutter rather than the tail, and a
-			// memo taken from one would trim every lap after it short. It's held
-			// until a second lap lands in the same place, and trusted only then.
-			const end = frameAt + gap;
-			if (Math.abs(end - guess) < gap * 1.5) tail = Math.min(tail, end);
-			guess = end;
-			laps++;
-			frameAt = 0;
-			seeded = false;
-			v.currentTime = 0;
+			if (!last || v.paused || v.seeking) return;
+			// The fixed part is for news of a frame arriving a paint or two late,
+			// which is more of the clip the faster it plays.
+			if (v.currentTime > last + gap * 1.5 + 0.03 * Math.max(1, v.playbackRate)) v.currentTime = 0;
 		})();
 	}
 

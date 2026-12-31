@@ -56,6 +56,7 @@ Firefox 128+ works with limits: the archive has to live inside your downloads fo
 
 - TikTok sometimes rate-limits or asks for a captcha. The sync slows down or stops and says so; solve the captcha in the TikTok tab and sync again.
 - Some photo-post songs aren't offered by TikTok. **Fetch missing songs** retries them from each post's own page.
+- Reach the helper's Library through an address of your own, like a name on your network that forwards to `127.0.0.1:8737`? Open it there, click the extension's icon and **Make the Library live at …**, and it's live there too.
 - Upgrading from a version before the extension had a fixed id: remove the old card in `chrome://extensions` and **Load unpacked** again.
 
 How it all works, and how it's tested: [docs/internals.md](docs/internals.md).
